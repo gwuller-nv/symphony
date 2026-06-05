@@ -16,7 +16,7 @@ behavior.
 ## 1. Problem Statement
 
 Symphony is a long-running automation service that continuously reads work from an issue tracker
-(Linear in this specification version), creates an isolated workspace for each issue, and runs a
+(Plane in this specification version), creates an isolated workspace for each issue, and runs a
 coding agent session for that issue inside the workspace.
 
 The service solves four operational problems:
@@ -129,7 +129,7 @@ Symphony is easiest to port when kept in these layers:
 4. `Execution Layer` (workspace + agent subprocess)
    - Filesystem lifecycle, workspace preparation, coding-agent protocol.
 
-5. `Integration Layer` (Linear adapter)
+5. `Integration Layer` (Plane adapter)
    - API calls and normalization for tracker data.
 
 6. `Observability Layer` (logs + OPTIONAL status surface)
@@ -137,7 +137,7 @@ Symphony is easiest to port when kept in these layers:
 
 ### 3.3 External Dependencies
 
-- Issue tracker API (Linear for `tracker.kind: linear` in this specification version).
+- Issue tracker API (Plane for `tracker.kind: plane` in this specification version).
 - Local filesystem for workspaces and logs.
 - OPTIONAL workspace population tooling (for example Git CLI, if used).
 - Coding-agent executable that supports the targeted Codex app-server mode.
@@ -349,15 +349,19 @@ Fields:
 
 - `kind` (string)
   - REQUIRED for dispatch.
-  - Current supported value: `linear`
+  - Current supported value: `plane`
 - `endpoint` (string)
-  - Default for `tracker.kind == "linear"`: `https://api.linear.app/graphql`
+  - Default for `tracker.kind == "plane"`: `https://api.plane.so/api/v1`
 - `api_key` (string)
   - MAY be a literal token or `$VAR_NAME`.
-  - Canonical environment variable for `tracker.kind == "linear"`: `LINEAR_API_KEY`.
+  - Canonical environment variable for `tracker.kind == "plane"`: `PLANE_API_KEY`.
   - If `$VAR_NAME` resolves to an empty string, treat the key as missing.
-- `project_slug` (string)
-  - REQUIRED for dispatch when `tracker.kind == "linear"`.
+- `workspace_slug` (string)
+  - REQUIRED for dispatch when `tracker.kind == "plane"`.
+- `project_id` (string)
+  - REQUIRED for dispatch when `tracker.kind == "plane"`.
+- `project_identifier` (string)
+  - OPTIONAL readable project key used to derive work item identifiers such as `ENG-123`.
 - `required_labels` (list of strings)
   - Default: `[]`.
   - An issue MUST contain every configured label to dispatch or continue.
@@ -480,7 +484,7 @@ Template input variables:
 Fallback prompt behavior:
 
 - If the workflow prompt body is empty, the runtime MAY use a minimal default prompt
-  (`You are working on an issue from Linear.`).
+  (`You are working on a Plane work item.`).
 - Workflow file read/parse failures are configuration/validation errors and SHOULD NOT silently fall
   back to a prompt.
 
@@ -566,7 +570,7 @@ Validation checks:
 - Workflow file can be loaded and parsed.
 - `tracker.kind` is present and supported.
 - `tracker.api_key` is present after `$` resolution.
-- `tracker.project_slug` is present when REQUIRED by the selected tracker kind.
+- `tracker.workspace_slug` and `tracker.project_id` are present when REQUIRED by the selected tracker kind.
 - `codex.command` is present and non-empty.
 
 ### 6.4 Core Config Fields Summary (Cheat Sheet)
@@ -575,10 +579,12 @@ This section is intentionally redundant so a coding agent can implement the conf
 Extension fields are documented in the extension section that defines them. Core conformance does
 not require recognizing or validating extension fields unless that extension is implemented.
 
-- `tracker.kind`: string, REQUIRED, currently `linear`
-- `tracker.endpoint`: string, default `https://api.linear.app/graphql` when `tracker.kind=linear`
-- `tracker.api_key`: string or `$VAR`, canonical env `LINEAR_API_KEY` when `tracker.kind=linear`
-- `tracker.project_slug`: string, REQUIRED when `tracker.kind=linear`
+- `tracker.kind`: string, REQUIRED, currently `plane`
+- `tracker.endpoint`: string, default `https://api.plane.so/api/v1` when `tracker.kind=plane`
+- `tracker.api_key`: string or `$VAR`, canonical env `PLANE_API_KEY` when `tracker.kind=plane`
+- `tracker.workspace_slug`: string, REQUIRED when `tracker.kind=plane`
+- `tracker.project_id`: string, REQUIRED when `tracker.kind=plane`
+- `tracker.project_identifier`: string, OPTIONAL
 - `tracker.required_labels`: list of strings, default `[]`
 - `tracker.active_states`: list of strings, default `["Todo", "In Progress"]`
 - `tracker.terminal_states`: list of strings, default `["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]`
@@ -1055,43 +1061,45 @@ Unsupported dynamic tool calls:
 Optional client-side tool extension:
 
 - An implementation MAY expose a limited set of client-side tools to the app-server session.
-- Current standardized optional tool: `linear_graphql`.
+- Current standardized optional tool: `plane_api`.
 - If implemented, supported tools SHOULD be advertised to the app-server session during startup
   using the protocol mechanism supported by the targeted Codex app-server version.
 - Unsupported tool names SHOULD still return a failure result using the targeted protocol and
   continue the session.
 
-`linear_graphql` extension contract:
+`plane_api` extension contract:
 
-- Purpose: execute a raw GraphQL query or mutation against Linear using Symphony's configured
-  tracker auth for the current session.
-- Availability: only meaningful when `tracker.kind == "linear"` and valid Linear auth is configured.
+- Purpose: execute a constrained REST request against Plane using Symphony's configured tracker auth
+  for the current session.
+- Availability: only meaningful when `tracker.kind == "plane"` and valid Plane auth is configured.
 - Preferred input shape:
 
   ```json
   {
-    "query": "single GraphQL query or mutation document",
-    "variables": {
-      "optional": "graphql variables object"
+    "method": "GET",
+    "path": "/workspaces/<workspace_slug>/projects/<project_id>/work-items/",
+    "query": {
+      "optional": "query parameters"
+    },
+    "body": {
+      "optional": "json request body"
     }
   }
   ```
 
-- `query` MUST be a non-empty string.
-- `query` MUST contain exactly one GraphQL operation.
-- `variables` is OPTIONAL and, when present, MUST be a JSON object.
-- Implementations MAY additionally accept a raw GraphQL query string as shorthand input.
-- Execute one GraphQL operation per tool call.
-- If the provided document contains multiple operations, reject the tool call as invalid input.
-- `operationName` selection is intentionally out of scope for this extension.
-- Reuse the configured Linear endpoint and auth from the active Symphony workflow/runtime config; do
+- `method` MUST be one of `GET`, `POST`, `PATCH`, or `DELETE`.
+- `path` MUST be a relative path under `/api/v1` and SHOULD be limited to `/users/me/` and
+  `/workspaces/...` paths.
+- `query` is OPTIONAL and, when present, MUST be a JSON object.
+- `body` is OPTIONAL and, when present, MUST be a JSON object.
+- Absolute URLs MUST be rejected.
+- Reuse the configured Plane endpoint and auth from the active Symphony workflow/runtime config; do
   not require the coding agent to read raw tokens from disk.
 - Tool result semantics:
-  - transport success + no top-level GraphQL `errors` -> `success=true`
-  - top-level GraphQL `errors` present -> `success=false`, but preserve the GraphQL response body
-    for debugging
-  - invalid input, missing auth, or transport failure -> `success=false` with an error payload
-- Return the GraphQL response or error payload as structured tool output that the model can inspect
+  - HTTP 2xx -> `success=true`
+  - non-2xx HTTP, invalid input, missing auth, or transport failure -> `success=false` with an
+    error payload
+- Return the REST response or error payload as structured tool output that the model can inspect
   in-session.
 
 User-input-required policy:
@@ -1138,7 +1146,7 @@ Note:
 
 - Workspaces are intentionally preserved after successful runs.
 
-## 11. Issue Tracker Integration Contract (Linear-Compatible)
+## 11. Issue Tracker Integration Contract (Plane REST)
 
 ### 11.1 REQUIRED Operations
 
@@ -1153,30 +1161,30 @@ An implementation MUST support these tracker adapter operations:
 3. `fetch_issue_states_by_ids(issue_ids)`
    - Used for active-run reconciliation.
 
-### 11.2 Query Semantics (Linear)
+### 11.2 Query Semantics (Plane)
 
-Linear-specific requirements for `tracker.kind == "linear"`:
+Plane-specific requirements for `tracker.kind == "plane"`:
 
-- `tracker.kind == "linear"`
-- GraphQL endpoint (default `https://api.linear.app/graphql`)
-- Auth token sent in `Authorization` header
-- `tracker.project_slug` maps to Linear project `slugId`
-- Candidate issue query filters project using `project: { slugId: { eq: $projectSlug } }`
-- Candidate and issue-state refresh queries include issue labels. Required
-  label filtering happens after normalization so refresh can observe label
-  removal and stop or release existing work.
-- Issue-state refresh query uses GraphQL issue IDs with variable type `[ID!]`
+- `tracker.kind == "plane"`
+- REST endpoint (default `https://api.plane.so/api/v1`)
+- Auth token sent in `X-API-Key` header
+- `tracker.workspace_slug` and `tracker.project_id` select the Plane project
+- Candidate issue query lists project work items using
+  `/workspaces/{workspace_slug}/projects/{project_id}/work-items/`
+- Candidate and issue-state refresh queries include or resolve issue labels. Required label
+  filtering happens after normalization so refresh can observe label removal and stop or release
+  existing work.
+- State names SHOULD be resolved from `/states/` when work item payloads only contain state IDs.
+- Label names SHOULD be resolved from `/labels/` when work item payloads only contain label IDs.
+- Issue-state refresh fetches each work item by UUID using `/work-items/{resource_id}/`
 - Pagination REQUIRED for candidate issues
-- Page size default: `50`
+- Page size default: `100`
 - Network timeout: `30000 ms`
 
 Important:
 
-- Linear GraphQL schema details can drift. Keep query construction isolated and test the exact query
-  fields/types REQUIRED by this specification.
-
-A non-Linear implementation MAY change transport details, but the normalized outputs MUST match the
-domain model in Section 4.
+- Plane REST payload details can drift. Keep request construction and normalization isolated and
+  test the exact fields/types REQUIRED by this specification.
 
 ### 11.3 Normalization Rules
 
@@ -1186,9 +1194,11 @@ Additional normalization details:
 
 - Label names are trimmed and lowercased.
 
+- `identifier` -> use explicit identifier when present; otherwise derive
+  `{project_identifier}-{sequence_id}` when possible
 - `labels` -> lowercase strings
-- `blocked_by` -> derived from inverse relations where relation type is `blocks`
-- `priority` -> integer only (non-integers become null)
+- `blocked_by` -> `[]` for Plane v1 because no documented blocker relation endpoint is required
+- `priority` -> Plane priority string (`urgent`, `high`, `medium`, `low`, `none`) or null
 - `created_at` and `updated_at` -> parse ISO-8601 timestamps
 
 ### 11.4 Error Handling Contract
@@ -1196,13 +1206,13 @@ Additional normalization details:
 RECOMMENDED error categories:
 
 - `unsupported_tracker_kind`
-- `missing_tracker_api_key`
-- `missing_tracker_project_slug`
-- `linear_api_request` (transport failures)
-- `linear_api_status` (non-200 HTTP)
-- `linear_graphql_errors`
-- `linear_unknown_payload`
-- `linear_missing_end_cursor` (pagination integrity error)
+- `missing_plane_api_key`
+- `missing_plane_workspace_slug`
+- `missing_plane_project_id`
+- `plane_api_request` (transport failures)
+- `plane_api_status` (non-2xx HTTP)
+- `plane_unknown_payload`
+- `plane_missing_next_cursor` (pagination integrity error)
 
 Orchestrator behavior on tracker errors:
 
@@ -1219,7 +1229,7 @@ Symphony does not require first-class tracker write APIs in the orchestrator.
 - The service remains a scheduler/runner and tracker reader.
 - Workflow-specific success often means "reached the next handoff state" (for example
   `Human Review`) rather than tracker terminal state `Done`.
-- If the `linear_graphql` client-side tool extension is implemented, it is still part of the agent
+- If the `plane_api` client-side tool extension is implemented, it is still part of the agent
   toolchain rather than orchestrator business logic.
 
 ## 12. Prompt Construction and Context Assembly
@@ -1534,7 +1544,7 @@ API design notes:
 1. `Workflow/Config Failures`
    - Missing `WORKFLOW.md`
    - Invalid YAML front matter
-   - Unsupported tracker kind or missing tracker credentials/project slug
+   - Unsupported tracker kind or missing tracker credentials/workspace/project ID
    - Missing coding-agent executable
 
 2. `Workspace Failures`
@@ -1553,8 +1563,7 @@ API design notes:
 
 4. `Tracker Failures`
    - API transport errors
-   - Non-200 status
-   - GraphQL errors
+   - Non-2xx status
    - malformed payloads
 
 5. `Observability Failures`
@@ -1676,9 +1685,9 @@ Possible hardening measures include:
   of running with a maximally permissive configuration.
 - Adding external isolation layers such as OS/container/VM sandboxing, network restrictions, or
   separate credentials beyond the built-in Codex policy controls.
-- Filtering which Linear issues, projects, teams, labels, or other tracker sources are eligible for
+- Filtering which Plane work items, projects, workspaces, labels, or other tracker sources are eligible for
   dispatch so untrusted or out-of-scope tasks do not automatically reach the agent.
-- Narrowing the `linear_graphql` tool so it can only read or mutate data inside the
+- Narrowing the `plane_api` tool so it can only read or mutate data inside the
   intended project scope, rather than exposing general workspace-wide tracker access.
 - Reducing the set of client-side tools, credentials, filesystem paths, and network destinations
   available to the agent to the minimum needed for the workflow.
@@ -1953,7 +1962,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Invalid YAML front matter returns typed error
 - Front matter non-map returns typed error
 - Config defaults apply when OPTIONAL values are missing
-- `tracker.kind` validation enforces currently supported kind (`linear`)
+- `tracker.kind` validation enforces currently supported kind (`plane`)
 - `tracker.api_key` works (including `$VAR` indirection)
 - `$VAR` resolution works for tracker API key and path values
 - `~` path expansion works
@@ -1979,15 +1988,15 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 
 ### 17.3 Issue Tracker Client
 
-- Candidate issue fetch uses active states and project slug
-- Linear query uses the specified project filter field (`slugId`)
+- Candidate issue fetch uses active states and Plane workspace/project identifiers
+- Plane requests use the configured `workspace_slug` and `project_id`
 - Empty `fetch_issues_by_states([])` returns empty without API call
 - Pagination preserves order across multiple pages
-- Blockers are normalized from inverse relations of type `blocks`
+- Plane v1 blockers normalize to an empty list unless a documented dependency API is added
 - Labels are normalized to lowercase
 - Issue state refresh by ID returns minimal normalized issues
-- Issue state refresh query uses GraphQL ID typing (`[ID!]`) as specified in Section 11.2
-- Error mapping for request errors, non-200, GraphQL errors, malformed payloads
+- Issue state refresh fetches work items by UUID as specified in Section 11.2
+- Error mapping for request errors, non-2xx statuses, malformed payloads, and pagination errors
 
 ### 17.4 Orchestrator Dispatch, Reconciliation, and Retry
 
@@ -2030,10 +2039,10 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
   targeted protocol
 - If client-side tools are implemented, session startup advertises the supported tool specs
   using the targeted app-server protocol
-- If the `linear_graphql` client-side tool extension is implemented:
+- If the `plane_api` client-side tool extension is implemented:
   - the tool is advertised to the session
-  - valid `query` / `variables` inputs execute against configured Linear auth
-  - top-level GraphQL `errors` produce `success=false` while preserving the GraphQL body
+  - valid `method` / `path` / `query` / `body` inputs execute against configured Plane auth
+  - non-2xx REST responses produce `success=false` while preserving a structured error payload
   - invalid arguments, missing auth, and transport failures return structured failure payloads
   - unsupported tool names still fail without stalling the session
 
@@ -2062,8 +2071,8 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 These checks are RECOMMENDED for production readiness and MAY be skipped in CI when credentials,
 network access, or external service permissions are unavailable.
 
-- A real tracker smoke test can be run with valid credentials supplied by `LINEAR_API_KEY` or a
-  documented local bootstrap mechanism (for example `~/.linear_api_key`).
+- A real tracker smoke test can be run with valid credentials supplied by `PLANE_API_KEY` plus
+  `PLANE_WORKSPACE_SLUG` and `PLANE_PROJECT_ID`.
 - Real integration tests SHOULD use isolated test identifiers/workspaces and clean up tracker
   artifacts when practical.
 - A skipped real-integration test SHOULD be reported as skipped, not silently treated as passed.
@@ -2103,14 +2112,14 @@ Use the same validation profiles as Section 17:
 
 - HTTP server extension honors CLI `--port` over `server.port`, uses a safe default bind host, and
   exposes the baseline endpoints/error semantics in Section 13.7 if shipped.
-- `linear_graphql` client-side tool extension exposes raw Linear GraphQL access through the
+- `plane_api` client-side tool extension exposes constrained Plane REST access through the
   app-server session using configured Symphony auth.
 - TODO: Persist retry queue and session metadata across process restarts.
 - TODO: Make observability settings configurable in workflow front matter without prescribing UI
   implementation details.
 - TODO: Add first-class tracker write APIs (comments/state transitions) in the orchestrator instead
   of only via agent tools.
-- TODO: Add pluggable issue tracker adapters beyond Linear.
+- TODO: Add pluggable issue tracker adapters beyond Plane.
 
 ### 18.3 Operational Validation Before Production (RECOMMENDED)
 

@@ -394,9 +394,10 @@ defmodule SymphonyElixir.StatusDashboard do
 
   defp format_project_link_lines do
     project_part =
-      case Config.settings!().tracker.project_slug do
-        project_slug when is_binary(project_slug) and project_slug != "" ->
-          colorize(linear_project_url(project_slug), @ansi_cyan)
+      case Config.settings!().tracker do
+        %{endpoint: endpoint, workspace_slug: workspace_slug, project_id: project_id}
+        when is_binary(endpoint) and is_binary(workspace_slug) and is_binary(project_id) ->
+          colorize(plane_project_url(endpoint, workspace_slug, project_id), @ansi_cyan)
 
         _ ->
           colorize("n/a", @ansi_gray)
@@ -427,7 +428,14 @@ defmodule SymphonyElixir.StatusDashboard do
     colorize("│ Next refresh: ", @ansi_bold) <> colorize("n/a", @ansi_gray)
   end
 
-  defp linear_project_url(project_slug), do: "https://linear.app/project/#{project_slug}/issues"
+  defp plane_project_url(endpoint, workspace_slug, project_id) do
+    endpoint =
+      endpoint
+      |> String.trim()
+      |> String.trim_trailing("/")
+
+    "#{endpoint}/workspaces/#{workspace_slug}/projects/#{project_id}/work-items/"
+  end
 
   defp dashboard_url do
     dashboard_url(Config.settings!().server.host, Config.server_port(), HttpServer.bound_port())
