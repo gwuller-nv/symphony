@@ -5,7 +5,7 @@
 │ Runtime: 1m 15s
 │ Tokens: in 90 | out 12 | total 102
 │ Rate Limits: priority-tier | primary 100/100 reset 1s | secondary 500/500 reset 1s | credits unlimited
-│ Project: https://linear.app/project/project/issues
+│ Project: https://api.plane.so/api/v1/workspaces/workspace/projects/project-id/work-items/
 │ Next refresh: n/a
 ├─ Running
 │

@@ -3,34 +3,46 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   Executes client-side tool calls requested by Codex app-server turns.
   """
 
-  alias SymphonyElixir.Linear.Client
+  alias SymphonyElixir.Plane.Client
 
-  @linear_graphql_tool "linear_graphql"
-  @linear_graphql_description """
-  Execute a raw GraphQL query or mutation against Linear using Symphony's configured auth.
+  @plane_api_tool "plane_api"
+  @plane_api_description """
+  Execute a constrained REST request against Plane using Symphony's configured auth.
   """
-  @linear_graphql_input_schema %{
+  @plane_api_input_schema %{
     "type" => "object",
     "additionalProperties" => false,
-    "required" => ["query"],
+    "required" => ["method", "path"],
     "properties" => %{
-      "query" => %{
+      "method" => %{
         "type" => "string",
-        "description" => "GraphQL query or mutation document to execute against Linear."
+        "enum" => ["GET", "POST", "PATCH", "DELETE"],
+        "description" => "HTTP method for the Plane API request."
       },
-      "variables" => %{
+      "path" => %{
+        "type" => "string",
+        "description" => "Path relative to /api/v1, such as /users/me/ or /workspaces/{slug}/projects/{id}/work-items/."
+      },
+      "query" => %{
         "type" => ["object", "null"],
-        "description" => "Optional GraphQL variables object.",
+        "description" => "Optional query parameters.",
+        "additionalProperties" => true
+      },
+      "body" => %{
+        "type" => ["object", "null"],
+        "description" => "Optional JSON request body.",
         "additionalProperties" => true
       }
     }
   }
 
+  @allowed_methods ~w(GET POST PATCH DELETE)
+
   @spec execute(String.t() | nil, term(), keyword()) :: map()
   def execute(tool, arguments, opts \\ []) do
     case tool do
-      @linear_graphql_tool ->
-        execute_linear_graphql(arguments, opts)
+      @plane_api_tool ->
+        execute_plane_api(arguments, opts)
 
       other ->
         failure_response(%{
@@ -46,79 +58,97 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   def tool_specs do
     [
       %{
-        "name" => @linear_graphql_tool,
-        "description" => @linear_graphql_description,
-        "inputSchema" => @linear_graphql_input_schema
+        "name" => @plane_api_tool,
+        "description" => @plane_api_description,
+        "inputSchema" => @plane_api_input_schema
       }
     ]
   end
 
-  defp execute_linear_graphql(arguments, opts) do
-    linear_client = Keyword.get(opts, :linear_client, &Client.graphql/3)
+  defp execute_plane_api(arguments, opts) do
+    plane_client = Keyword.get(opts, :plane_client, &Client.request/3)
 
-    with {:ok, query, variables} <- normalize_linear_graphql_arguments(arguments),
-         {:ok, response} <- linear_client.(query, variables, []) do
-      graphql_response(response)
+    with {:ok, method, path, query, body} <- normalize_plane_api_arguments(arguments),
+         {:ok, response} <- plane_client.(method, path, query: query, body: body) do
+      api_response(response)
     else
       {:error, reason} ->
         failure_response(tool_error_payload(reason))
     end
   end
 
-  defp normalize_linear_graphql_arguments(arguments) when is_binary(arguments) do
-    case String.trim(arguments) do
-      "" -> {:error, :missing_query}
-      query -> {:ok, query, %{}}
+  defp normalize_plane_api_arguments(arguments) when is_map(arguments) do
+    with {:ok, method} <- normalize_method(Map.get(arguments, "method") || Map.get(arguments, :method)),
+         {:ok, path} <- normalize_path(Map.get(arguments, "path") || Map.get(arguments, :path)),
+         {:ok, query} <- normalize_optional_map(arguments, "query", :query, %{}),
+         {:ok, body} <- normalize_optional_map(arguments, "body", :body, nil) do
+      {:ok, method, path, query, body}
     end
   end
 
-  defp normalize_linear_graphql_arguments(arguments) when is_map(arguments) do
-    case normalize_query(arguments) do
-      {:ok, query} ->
-        case normalize_variables(arguments) do
-          {:ok, variables} ->
-            {:ok, query, variables}
+  defp normalize_plane_api_arguments(_arguments), do: {:error, :invalid_arguments}
 
-          {:error, reason} ->
-            {:error, reason}
-        end
+  defp normalize_method(method) when is_binary(method) do
+    method = String.upcase(String.trim(method))
 
-      {:error, reason} ->
-        {:error, reason}
+    if method in @allowed_methods do
+      {:ok, method}
+    else
+      {:error, :invalid_method}
     end
   end
 
-  defp normalize_linear_graphql_arguments(_arguments), do: {:error, :invalid_arguments}
+  defp normalize_method(_method), do: {:error, :invalid_method}
 
-  defp normalize_query(arguments) do
-    case Map.get(arguments, "query") || Map.get(arguments, :query) do
-      query when is_binary(query) ->
-        case String.trim(query) do
-          "" -> {:error, :missing_query}
-          trimmed -> {:ok, trimmed}
-        end
+  defp normalize_path(path) when is_binary(path) do
+    path = String.trim(path)
 
-      _ ->
-        {:error, :missing_query}
+    cond do
+      path == "" ->
+        {:error, :missing_path}
+
+      String.starts_with?(path, "http://") or String.starts_with?(path, "https://") ->
+        {:error, :invalid_path}
+
+      not String.starts_with?(path, "/") ->
+        {:error, :invalid_path}
+
+      allowed_path?(path) ->
+        {:ok, path}
+
+      true ->
+        {:error, :unsupported_path}
     end
   end
 
-  defp normalize_variables(arguments) do
-    case Map.get(arguments, "variables") || Map.get(arguments, :variables) || %{} do
-      variables when is_map(variables) -> {:ok, variables}
-      _ -> {:error, :invalid_variables}
+  defp normalize_path(_path), do: {:error, :missing_path}
+
+  defp allowed_path?("/users/me"), do: true
+  defp allowed_path?("/users/me/"), do: true
+  defp allowed_path?(path), do: String.starts_with?(path, "/workspaces/")
+
+  defp normalize_optional_map(arguments, string_key, atom_key, default) do
+    case optional_argument(arguments, string_key, atom_key, default) do
+      value when is_map(value) -> {:ok, value}
+      nil -> {:ok, nil}
+      _value -> {:error, {:invalid_map_argument, string_key}}
     end
   end
 
-  defp graphql_response(response) do
-    success =
-      case response do
-        %{"errors" => errors} when is_list(errors) and errors != [] -> false
-        %{errors: errors} when is_list(errors) and errors != [] -> false
-        _ -> true
-      end
+  defp optional_argument(arguments, string_key, atom_key, default) do
+    cond do
+      Map.has_key?(arguments, string_key) -> Map.get(arguments, string_key)
+      Map.has_key?(arguments, atom_key) -> Map.get(arguments, atom_key)
+      true -> default
+    end
+  end
 
-    dynamic_tool_response(success, encode_payload(response))
+  defp api_response(%{status: status, body: body}) when is_integer(status) do
+    dynamic_tool_response(true, encode_payload(%{"status" => status, "body" => body}))
+  end
+
+  defp api_response(body) do
+    dynamic_tool_response(true, encode_payload(body))
   end
 
   defp failure_response(payload) do
@@ -144,51 +174,75 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp encode_payload(payload), do: inspect(payload)
 
-  defp tool_error_payload(:missing_query) do
-    %{
-      "error" => %{
-        "message" => "`linear_graphql` requires a non-empty `query` string."
-      }
-    }
-  end
-
   defp tool_error_payload(:invalid_arguments) do
     %{
       "error" => %{
-        "message" => "`linear_graphql` expects either a GraphQL query string or an object with `query` and optional `variables`."
+        "message" => "`plane_api` expects an object with `method`, `path`, and optional `query`/`body` objects."
       }
     }
   end
 
-  defp tool_error_payload(:invalid_variables) do
+  defp tool_error_payload(:invalid_method) do
     %{
       "error" => %{
-        "message" => "`linear_graphql.variables` must be a JSON object when provided."
+        "message" => "`plane_api.method` must be one of GET, POST, PATCH, or DELETE."
       }
     }
   end
 
-  defp tool_error_payload(:missing_linear_api_token) do
+  defp tool_error_payload(:missing_path) do
     %{
       "error" => %{
-        "message" => "Symphony is missing Linear auth. Set `linear.api_key` in `WORKFLOW.md` or export `LINEAR_API_KEY`."
+        "message" => "`plane_api.path` must be a non-empty path relative to /api/v1."
       }
     }
   end
 
-  defp tool_error_payload({:linear_api_status, status}) do
+  defp tool_error_payload(:invalid_path) do
     %{
       "error" => %{
-        "message" => "Linear GraphQL request failed with HTTP #{status}.",
+        "message" => "`plane_api.path` must be a relative path starting with `/`."
+      }
+    }
+  end
+
+  defp tool_error_payload(:unsupported_path) do
+    %{
+      "error" => %{
+        "message" => "`plane_api.path` is limited to `/users/me/` and `/workspaces/...` paths."
+      }
+    }
+  end
+
+  defp tool_error_payload({:invalid_map_argument, name}) do
+    %{
+      "error" => %{
+        "message" => "`plane_api.#{name}` must be a JSON object when provided."
+      }
+    }
+  end
+
+  defp tool_error_payload(:missing_plane_api_key) do
+    %{
+      "error" => %{
+        "message" => "Symphony is missing Plane auth. Set `tracker.api_key` in `WORKFLOW.md` or export `PLANE_API_KEY`."
+      }
+    }
+  end
+
+  defp tool_error_payload({:plane_api_status, status}) do
+    %{
+      "error" => %{
+        "message" => "Plane API request failed with HTTP #{status}.",
         "status" => status
       }
     }
   end
 
-  defp tool_error_payload({:linear_api_request, reason}) do
+  defp tool_error_payload({:plane_api_request, reason}) do
     %{
       "error" => %{
-        "message" => "Linear GraphQL request failed before receiving a successful response.",
+        "message" => "Plane API request failed before receiving a successful response.",
         "reason" => inspect(reason)
       }
     }
@@ -197,7 +251,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload(reason) do
     %{
       "error" => %{
-        "message" => "Linear GraphQL tool execution failed.",
+        "message" => "Plane API tool execution failed.",
         "reason" => inspect(reason)
       }
     }

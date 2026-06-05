@@ -46,9 +46,11 @@ defmodule SymphonyElixir.Config.Schema do
 
     embedded_schema do
       field(:kind, :string)
-      field(:endpoint, :string, default: "https://api.linear.app/graphql")
+      field(:endpoint, :string, default: "https://api.plane.so/api/v1")
       field(:api_key, :string)
-      field(:project_slug, :string)
+      field(:workspace_slug, :string)
+      field(:project_id, :string)
+      field(:project_identifier, :string)
       field(:assignee, :string)
       field(:required_labels, {:array, :string}, default: [])
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
@@ -60,7 +62,18 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :required_labels, :active_states, :terminal_states],
+        [
+          :kind,
+          :endpoint,
+          :api_key,
+          :workspace_slug,
+          :project_id,
+          :project_identifier,
+          :assignee,
+          :required_labels,
+          :active_states,
+          :terminal_states
+        ],
         empty_values: []
       )
       |> update_change(:required_labels, fn labels ->
@@ -374,8 +387,12 @@ defmodule SymphonyElixir.Config.Schema do
   defp finalize_settings(settings) do
     tracker = %{
       settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
+      | endpoint: resolve_config_string(settings.tracker.endpoint, System.get_env("PLANE_API_ENDPOINT"), "https://api.plane.so/api/v1"),
+        api_key: resolve_config_string(settings.tracker.api_key, System.get_env("PLANE_API_KEY"), nil),
+        workspace_slug: resolve_config_string(settings.tracker.workspace_slug, System.get_env("PLANE_WORKSPACE_SLUG"), nil),
+        project_id: resolve_config_string(settings.tracker.project_id, System.get_env("PLANE_PROJECT_ID"), nil),
+        project_identifier: resolve_config_string(settings.tracker.project_identifier, System.get_env("PLANE_PROJECT_IDENTIFIER"), nil),
+        assignee: resolve_config_string(settings.tracker.assignee, System.get_env("PLANE_ASSIGNEE"), nil)
     }
 
     workspace = %{
@@ -424,6 +441,13 @@ defmodule SymphonyElixir.Config.Schema do
   defp resolve_secret_setting(value, fallback) when is_binary(value) do
     case resolve_env_value(value, fallback) do
       resolved when is_binary(resolved) -> normalize_secret_value(resolved)
+      resolved -> resolved
+    end
+  end
+
+  defp resolve_config_string(value, fallback, default) do
+    case resolve_secret_setting(value, fallback) do
+      nil -> default
       resolved -> resolved
     end
   end

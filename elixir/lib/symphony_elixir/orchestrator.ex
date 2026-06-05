@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Orchestrator do
   @moduledoc """
-  Polls Linear and dispatches repository copies to Codex-backed workers.
+  Polls the configured issue tracker and dispatches repository copies to Codex-backed workers.
   """
 
   use GenServer
@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Orchestrator do
   import Bitwise, only: [<<<: 2]
 
   alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Tracker.Issue
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
@@ -254,12 +254,16 @@ defmodule SymphonyElixir.Orchestrator do
          true <- available_slots(state) > 0 do
       choose_issues(issues, state)
     else
-      {:error, :missing_linear_api_token} ->
-        Logger.error("Linear API token missing in WORKFLOW.md")
+      {:error, :missing_plane_api_key} ->
+        Logger.error("Plane API key missing in WORKFLOW.md")
         state
 
-      {:error, :missing_linear_project_slug} ->
-        Logger.error("Linear project slug missing in WORKFLOW.md")
+      {:error, :missing_plane_workspace_slug} ->
+        Logger.error("Plane workspace slug missing in WORKFLOW.md")
+        state
+
+      {:error, :missing_plane_project_id} ->
+        Logger.error("Plane project ID missing in WORKFLOW.md")
         state
 
       {:error, :missing_tracker_kind} ->
@@ -289,7 +293,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       {:error, reason} ->
-        Logger.error("Failed to fetch from Linear: #{inspect(reason)}")
+        Logger.error("Failed to fetch from tracker: #{inspect(reason)}")
         state
 
       false ->
@@ -789,6 +793,11 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp priority_rank(priority) when is_integer(priority) and priority in 1..4, do: priority
+  defp priority_rank("urgent"), do: 1
+  defp priority_rank("high"), do: 2
+  defp priority_rank("medium"), do: 3
+  defp priority_rank("low"), do: 4
+  defp priority_rank("none"), do: 5
   defp priority_rank(_priority), do: 5
 
   defp issue_created_at_sort_key(%Issue{created_at: %DateTime{} = created_at}) do
